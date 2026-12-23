@@ -24,7 +24,6 @@ SLEEP_AFTER = 60  # 이만큼(초) 안 치면 잠든다
 BREATH_SECONDS = 3  # 숨 한 번 쉬는 시간
 BREATH_SIZE = 4  # 숨 쉴 때 위로 늘어나는 크기(픽셀)
 WINDOW = 5  # 최근 몇 초로 타수를 셀지
-STREAK_GAP = 2  # 이만큼(초) 쉬면 이어서 친 것이 끊긴다
 
 
 class KeyCounter(QObject):
@@ -54,16 +53,14 @@ class Speed:
     def __init__(self, best=0):
         self.best = best
         self.times = deque()
-        self.streak_start = None
 
     def add(self, now):
-        if not self.times or now - self.times[-1] > STREAK_GAP:
-            self.streak_start = now
         self.times.append(now)
-        speed = self.current(now)
-        # 잠깐 막 두드린 것은 기록이 되지 않게, 5초 넘게 이어서 쳤을 때만 본다.
-        if now - self.streak_start >= WINDOW:
-            self.best = max(self.best, speed)
+        self.best = max(self.best, self.current(now))
+
+    def reset(self):
+        self.best = 0
+        self.times.clear()
 
     def current(self, now):
         while self.times and now - self.times[0] >= WINDOW:
@@ -107,6 +104,7 @@ class Pet(QWidget):
 
         self.saved_best = load_best()
         self.speed = Speed(self.saved_best)
+        self.show_best = True
         self.text = ""
         self.refresh_text()
         self.text_timer = QTimer(self, interval=250)
@@ -147,13 +145,23 @@ class Pet(QWidget):
 
     def refresh_text(self):
         now_speed = self.speed.current(time.monotonic())
-        text = f"{now_speed}타 · 최고 {self.speed.best}타"
+        text = f"{now_speed}타"
+        if self.show_best:
+            text += f" · 최고 {self.speed.best}타"
         if text != self.text:
             self.text = text
             self.update()
         # 치는 동안에는 기다렸다가, 멈추면 최고 기록을 한 번만 저장한다.
         if now_speed == 0:
             self.save()
+
+    def reset_best(self):
+        self.speed.reset()
+        self.refresh_text()
+
+    def set_show_best(self, show):
+        self.show_best = show
+        self.refresh_text()
 
     def save(self):
         if self.speed.best != self.saved_best:
@@ -224,11 +232,21 @@ class Pet(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_from = None
 
-    # 오른쪽 버튼으로 끄기
+    # 오른쪽 버튼 메뉴
     def contextMenuEvent(self, event):
+        self.make_menu().exec(event.globalPos())
+
+    def make_menu(self):
         menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        show = menu.addAction("최고 기록 보이기")
+        show.setCheckable(True)
+        show.setChecked(self.show_best)
+        show.toggled.connect(self.set_show_best)
+        menu.addAction("최고 기록 지우기").triggered.connect(self.reset_best)
+        menu.addSeparator()
         menu.addAction(self.quit_action(menu))
-        menu.exec(event.globalPos())
+        return menu
 
     def quit_action(self, parent):
         action = QAction("끄기", parent)
