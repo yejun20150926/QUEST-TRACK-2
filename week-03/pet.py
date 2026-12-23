@@ -6,9 +6,9 @@ from collections import deque
 from pathlib import Path
 
 from pynput import keyboard
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QWidget
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QWidget
 
 HERE = Path(__file__).parent
 ART = HERE / "art"
@@ -23,6 +23,11 @@ POSE_MS = 150  # 한 번 칠 때 누르고 있는 시간(0.001초)
 SLEEP_AFTER = 60  # 이만큼(초) 안 치면 잠든다
 BREATH_SECONDS = 3  # 숨 한 번 쉬는 시간
 BREATH_SIZE = 4  # 숨 쉴 때 위로 늘어나는 크기(픽셀)
+# 쉬는 그림에서 얼굴이 있는 곳(그림 전체를 1로 볼 때)
+FACE_X, FACE_Y = 0.498, 0.343
+FACE_W, FACE_H = 0.31, 0.29  # 얼굴과 둘레 살의 반지름
+FACE_MOVE = 13  # 얼굴이 마우스 쪽으로 움직이는 가장 먼 거리(픽셀)
+LOOK_FAR = 250  # 마우스가 이만큼 떨어지면 끝까지 돌아본다
 WINDOW = 5  # 최근 몇 초로 타수를 셀지
 
 
@@ -102,6 +107,8 @@ class Pet(QWidget):
         self.next_side = "left"
         self.drag_from = None
 
+        self.add_close_button()
+
         self.saved_best = load_best()
         self.speed = Speed(self.saved_best)
         self.show_best = True
@@ -112,7 +119,8 @@ class Pet(QWidget):
         self.text_timer.start()
 
         self.last_typed = time.monotonic()
-        self.breath_timer = QTimer(self, interval=40)
+        self.look = QPointF(0, 0)  # 얼굴이 보는 쪽, -1 ~ 1
+        self.breath_timer = QTimer(self, interval=33)
         self.breath_timer.timeout.connect(self.breathe)
         self.breath_timer.start()
 
@@ -131,6 +139,21 @@ class Pet(QWidget):
         )
         picture.setDevicePixelRatio(ratio)
         return picture
+
+    def add_close_button(self):
+        button = QPushButton("×", self)
+        button.setGeometry(PET_SIZE - 28, 4, 24, 24)
+        button.setToolTip("펫 끄기")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setStyleSheet(
+            "QPushButton { background: #3a2416; color: white; border: none;"
+            " border-radius: 12px; font-size: 17px; font-weight: bold;"
+            " padding: 0 0 2px 0; }"
+            "QPushButton:hover { background: #d42a2a; }"
+        )
+        button.clicked.connect(QApplication.quit)
+        self.close_button = button
 
     def move_to_corner(self):
         # availableGeometry 는 작업 표시줄을 뺀 화면이다.
@@ -173,7 +196,41 @@ class Pet(QWidget):
             return
         if time.monotonic() - self.last_typed >= SLEEP_AFTER:
             self.pose = "sleep"
+        self.follow_mouse()
         self.update()
+
+    def follow_mouse(self):
+        # 마우스가 있는 자리만 잠깐 보고, 저장하지 않는다.
+        face = QPointF(self.pos()) + QPointF(
+            FACE_X * PET_SIZE, TOP_SPACE + FACE_Y * PET_SIZE
+        )
+        way = QPointF(QCursor.pos()) - face
+        far = math.hypot(way.x(), way.y())
+        target = way / max(far, LOOK_FAR)
+        # 한 번에 돌지 않고 조금씩 따라가서 부드럽게 보인다.
+        self.look += (target - self.look) * 0.25
+
+    def draw_face(self, painter, picture, place):
+        """얼굴을 겹겹이 그린다. 안쪽일수록 더 많이 밀어서 틈이 안 생긴다."""
+        source = QRectF(picture.rect())
+        steps = 16
+        for i in range(1, steps + 1):
+            size = 1 - 0.75 * i / steps  # 둘레 살에서 목구멍까지
+            # 둘레에서 빠르게, 안쪽에서는 천천히 더 밀린다.
+            push = FACE_MOVE * (1 - size**2)
+            shift = QPointF(self.look.x() * push, self.look.y() * push * 0.8)
+            center = shift + QPointF(
+                place.x() + FACE_X * place.width(),
+                place.y() + FACE_Y * place.height(),
+            )
+            ring = QPainterPath()
+            ring.addEllipse(
+                center, FACE_W * PET_SIZE * size, FACE_H * PET_SIZE * size
+            )
+            painter.save()
+            painter.setClipPath(ring)
+            painter.drawPixmap(place.translated(shift), picture, source)
+            painter.restore()
 
     def breath_height(self):
         if self.pose in ("left", "right"):
@@ -198,6 +255,8 @@ class Pet(QWidget):
         breath = self.breath_height()
         place = QRectF(0, TOP_SPACE - breath, PET_SIZE, PET_SIZE + breath)
         painter.drawPixmap(place, picture, QRectF(picture.rect()))
+        if self.pose == "idle":
+            self.draw_face(painter, picture, place)
         self.draw_text(painter)
 
     def draw_text(self, painter):
