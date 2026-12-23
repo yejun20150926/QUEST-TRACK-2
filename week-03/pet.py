@@ -2,13 +2,36 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt
+from pynput import keyboard
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 ART = Path(__file__).parent / "art"
 PET_SIZE = 200  # 펫 크기(픽셀)
 TOP_SPACE = 6  # 숨 쉴 때 머리가 잘리지 않게 남겨 두는 자리
+POSE_MS = 150  # 한 번 칠 때 누르고 있는 시간(0.001초)
+
+
+class KeyCounter(QObject):
+    """키를 한 번 칠 때마다 "쳤다"고만 알린다. 어떤 키인지는 보지 않는다."""
+
+    typed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        # 꾹 누르면 "눌렀다"는 여러 번 오지만 "뗐다"는 한 번만 온다.
+        self.listener = keyboard.Listener(on_release=self.on_release)
+
+    def start(self):
+        self.listener.start()
+
+    def stop(self):
+        self.listener.stop()
+
+    def on_release(self, _key):
+        # _key 는 pynput 이 꼭 넘겨주는 값이라 받기만 하고 쓰지 않는다.
+        self.typed.emit()
 
 
 class Pet(QWidget):
@@ -28,7 +51,11 @@ class Pet(QWidget):
             name: self.load(name) for name in ("idle", "left", "right", "sleep")
         }
         self.pose = "idle"
+        self.next_side = "left"
         self.drag_from = None
+
+        self.rest_timer = QTimer(self, singleShot=True, interval=POSE_MS)
+        self.rest_timer.timeout.connect(lambda: self.set_pose("idle"))
         self.move_to_corner()
 
     def load(self, name):
@@ -49,6 +76,15 @@ class Pet(QWidget):
         self.move(
             area.right() + 1 - self.width(), area.bottom() + 1 - self.height()
         )
+
+    def set_pose(self, pose):
+        self.pose = pose
+        self.update()
+
+    def on_typed(self):
+        self.set_pose(self.next_side)
+        self.next_side = "right" if self.next_side == "left" else "left"
+        self.rest_timer.start()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -85,7 +121,11 @@ class Pet(QWidget):
 def main():
     app = QApplication(sys.argv)
     pet = Pet()
+    keys = KeyCounter()
+    keys.typed.connect(pet.on_typed)
+    app.aboutToQuit.connect(keys.stop)
     pet.show()
+    keys.start()
     sys.exit(app.exec())
 
 
