@@ -1,4 +1,5 @@
 """모래벌레 데스크톱 펫. 화면 오른쪽 아래에 떠 있는다."""
+import math
 import sys
 import time
 from collections import deque
@@ -19,6 +20,9 @@ PET_SIZE = 200  # 펫 크기(픽셀)
 TOP_SPACE = 6  # 숨 쉴 때 머리가 잘리지 않게 남겨 두는 자리
 TEXT_HEIGHT = 26  # 타수를 보여 주는 자리
 POSE_MS = 150  # 한 번 칠 때 누르고 있는 시간(0.001초)
+SLEEP_AFTER = 60  # 이만큼(초) 안 치면 잠든다
+BREATH_SECONDS = 3  # 숨 한 번 쉬는 시간
+BREATH_SIZE = 4  # 숨 쉴 때 위로 늘어나는 크기(픽셀)
 WINDOW = 5  # 최근 몇 초로 타수를 셀지
 STREAK_GAP = 2  # 이만큼(초) 쉬면 이어서 친 것이 끊긴다
 
@@ -109,6 +113,11 @@ class Pet(QWidget):
         self.text_timer.timeout.connect(self.refresh_text)
         self.text_timer.start()
 
+        self.last_typed = time.monotonic()
+        self.breath_timer = QTimer(self, interval=40)
+        self.breath_timer.timeout.connect(self.breathe)
+        self.breath_timer.start()
+
         self.rest_timer = QTimer(self, singleShot=True, interval=POSE_MS)
         self.rest_timer.timeout.connect(lambda: self.set_pose("idle"))
         self.move_to_corner()
@@ -151,8 +160,23 @@ class Pet(QWidget):
             self.saved_best = self.speed.best
             save_best(self.saved_best)
 
+    def breathe(self):
+        if self.pose in ("left", "right"):
+            return
+        if time.monotonic() - self.last_typed >= SLEEP_AFTER:
+            self.pose = "sleep"
+        self.update()
+
+    def breath_height(self):
+        if self.pose in ("left", "right"):
+            return 0
+        resting = time.monotonic() - self.last_typed
+        wave = 1 - math.cos(2 * math.pi * resting / BREATH_SECONDS)
+        return BREATH_SIZE * wave / 2
+
     def on_typed(self):
-        self.speed.add(time.monotonic())
+        self.last_typed = time.monotonic()
+        self.speed.add(self.last_typed)
         self.refresh_text()
         self.set_pose(self.next_side)
         self.next_side = "right" if self.next_side == "left" else "left"
@@ -162,7 +186,9 @@ class Pet(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         picture = self.pictures[self.pose]
-        place = QRectF(0, TOP_SPACE, PET_SIZE, PET_SIZE)
+        # 바닥은 그대로 두고 위로만 살짝 늘려서 숨 쉬는 것처럼 보이게 한다.
+        breath = self.breath_height()
+        place = QRectF(0, TOP_SPACE - breath, PET_SIZE, PET_SIZE + breath)
         painter.drawPixmap(place, picture, QRectF(picture.rect()))
         self.draw_text(painter)
 
