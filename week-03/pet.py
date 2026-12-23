@@ -1,16 +1,26 @@
 """모래벌레 데스크톱 펫. 화면 오른쪽 아래에 떠 있는다."""
 import sys
+import time
+from collections import deque
 from pathlib import Path
 
 from pynput import keyboard
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
-ART = Path(__file__).parent / "art"
+HERE = Path(__file__).parent
+ART = HERE / "art"
+# .exe 로 켰을 때는 .exe 옆에, 아니면 pet.py 옆에 최고 기록을 둔다.
+BEST_FILE = (
+    Path(sys.executable).parent if getattr(sys, "frozen", False) else HERE
+) / "best.txt"
 PET_SIZE = 200  # 펫 크기(픽셀)
 TOP_SPACE = 6  # 숨 쉴 때 머리가 잘리지 않게 남겨 두는 자리
+TEXT_HEIGHT = 26  # 타수를 보여 주는 자리
 POSE_MS = 150  # 한 번 칠 때 누르고 있는 시간(0.001초)
+WINDOW = 5  # 최근 몇 초로 타수를 셀지
+STREAK_GAP = 2  # 이만큼(초) 쉬면 이어서 친 것이 끊긴다
 
 
 class KeyCounter(QObject):
@@ -34,6 +44,43 @@ class KeyCounter(QObject):
         self.typed.emit()
 
 
+class Speed:
+    """친 시각만 가지고 1분에 몇 타인지 계산한다."""
+
+    def __init__(self, best=0):
+        self.best = best
+        self.times = deque()
+        self.streak_start = None
+
+    def add(self, now):
+        if not self.times or now - self.times[-1] > STREAK_GAP:
+            self.streak_start = now
+        self.times.append(now)
+        speed = self.current(now)
+        # 잠깐 막 두드린 것은 기록이 되지 않게, 5초 넘게 이어서 쳤을 때만 본다.
+        if now - self.streak_start >= WINDOW:
+            self.best = max(self.best, speed)
+
+    def current(self, now):
+        while self.times and now - self.times[0] >= WINDOW:
+            self.times.popleft()
+        return len(self.times) * 60 // WINDOW
+
+
+def load_best():
+    try:
+        return max(0, int(BEST_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return 0  # 파일이 없거나 숫자가 아니면 0부터
+
+
+def save_best(best):
+    try:
+        BEST_FILE.write_text(str(best), encoding="utf-8")
+    except OSError:
+        pass  # 저장하지 못해도 펫은 계속 움직인다
+
+
 class Pet(QWidget):
     def __init__(self):
         super().__init__()
@@ -45,7 +92,7 @@ class Pet(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setFixedSize(PET_SIZE, TOP_SPACE + PET_SIZE)
+        self.setFixedSize(PET_SIZE, TOP_SPACE + PET_SIZE + TEXT_HEIGHT)
 
         self.pictures = {
             name: self.load(name) for name in ("idle", "left", "right", "sleep")
@@ -53,6 +100,14 @@ class Pet(QWidget):
         self.pose = "idle"
         self.next_side = "left"
         self.drag_from = None
+
+        self.saved_best = load_best()
+        self.speed = Speed(self.saved_best)
+        self.text = ""
+        self.refresh_text()
+        self.text_timer = QTimer(self, interval=250)
+        self.text_timer.timeout.connect(self.refresh_text)
+        self.text_timer.start()
 
         self.rest_timer = QTimer(self, singleShot=True, interval=POSE_MS)
         self.rest_timer.timeout.connect(lambda: self.set_pose("idle"))
@@ -81,7 +136,24 @@ class Pet(QWidget):
         self.pose = pose
         self.update()
 
+    def refresh_text(self):
+        now_speed = self.speed.current(time.monotonic())
+        text = f"{now_speed}타 · 최고 {self.speed.best}타"
+        if text != self.text:
+            self.text = text
+            self.update()
+        # 치는 동안에는 기다렸다가, 멈추면 최고 기록을 한 번만 저장한다.
+        if now_speed == 0:
+            self.save()
+
+    def save(self):
+        if self.speed.best != self.saved_best:
+            self.saved_best = self.speed.best
+            save_best(self.saved_best)
+
     def on_typed(self):
+        self.speed.add(time.monotonic())
+        self.refresh_text()
         self.set_pose(self.next_side)
         self.next_side = "right" if self.next_side == "left" else "left"
         self.rest_timer.start()
@@ -92,6 +164,26 @@ class Pet(QWidget):
         picture = self.pictures[self.pose]
         place = QRectF(0, TOP_SPACE, PET_SIZE, PET_SIZE)
         painter.drawPixmap(place, picture, QRectF(picture.rect()))
+        self.draw_text(painter)
+
+    def draw_text(self, painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = painter.font()
+        font.setPixelSize(14)
+        font.setBold(True)
+        painter.setFont(font)
+        width = painter.fontMetrics().horizontalAdvance(self.text) + 20
+        box = QRectF(
+            (self.width() - width) / 2,
+            self.height() - TEXT_HEIGHT + 2,
+            width,
+            TEXT_HEIGHT - 4,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(58, 36, 22, 230))
+        painter.drawRoundedRect(box, box.height() / 2, box.height() / 2)
+        painter.setPen(QColor("white"))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, self.text)
 
     # 왼쪽 버튼으로 끌어서 옮기기
     def mousePressEvent(self, event):
@@ -124,6 +216,7 @@ def main():
     keys = KeyCounter()
     keys.typed.connect(pet.on_typed)
     app.aboutToQuit.connect(keys.stop)
+    app.aboutToQuit.connect(pet.save)
     pet.show()
     keys.start()
     sys.exit(app.exec())
